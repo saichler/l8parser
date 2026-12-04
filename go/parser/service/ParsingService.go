@@ -16,12 +16,14 @@ limitations under the License.
 package service
 
 import (
+	"errors"
 	"os"
 	"sync"
 
 	"github.com/saichler/l8pollaris/go/pollaris/targets"
 	"github.com/saichler/l8pollaris/go/types/l8tpollaris"
 	"github.com/saichler/l8types/go/ifs"
+	"github.com/saichler/l8types/go/types/l8reflect"
 	"github.com/saichler/l8utils/go/utils/aggregator"
 	"github.com/saichler/l8utils/go/utils/strings"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -73,9 +75,12 @@ func (this *ParsingService) Activate(sla *ifs.ServiceLevelAgreement, vnic ifs.IV
 	this.resources.Registry().Register(&l8tpollaris.CTable{})
 	this.resources.Registry().Register(&l8tpollaris.CJob{})
 	this.elem = sla.ServiceItem()
-	this.primaryKey = sla.PrimaryKeys()[0]
 	this.persistJobs = sla.Args()[0].(bool)
-	vnic.Resources().Introspector().Decorators().AddPrimaryKeyDecorator(this.elem, sla.PrimaryKeys()...)
+	primaryKey, err := primaryKeyOf(this.elem, sla, vnic.Resources())
+	if err != nil {
+		return err
+	}
+	this.primaryKey = primaryKey
 	//this.itemsQueueMtx = &sync.Mutex{}
 	//this.itemsQueue = make(map[string]*InventoryQueue)
 	this.active = true
@@ -86,6 +91,27 @@ func (this *ParsingService) Activate(sla *ifs.ServiceLevelAgreement, vnic ifs.IV
 	}
 	//go this.watchItemsQueue()
 	return nil
+}
+
+// primaryKeyOf registers the SLA's primary key for the service item, and
+// returns the item's key field: from its model (.proto) or the SLA.
+func primaryKeyOf(elem interface{}, sla *ifs.ServiceLevelAgreement, resources ifs.IResources) (string, error) {
+	decorators := resources.Introspector().Decorators()
+	if err := decorators.AddPrimaryKeyDecorator(elem, sla.PrimaryKeys()...); err != nil {
+		return "", err
+	}
+	node, _, err := decorators.NodeFor(elem)
+	if err != nil {
+		return "", err
+	}
+	fields, err := decorators.Fields(node, l8reflect.L8DecoratorType_Primary)
+	if err != nil {
+		return "", err
+	}
+	if len(fields) == 0 || fields[0] == "" {
+		return "", errors.New("parser " + sla.ServiceName() + ": no primary key for " + node.TypeName + ", in the model or the SLA")
+	}
+	return fields[0], nil
 }
 
 // DeActivate is called when the service is deactivated. It cleans up service resources.
